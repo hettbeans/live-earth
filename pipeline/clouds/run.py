@@ -70,7 +70,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stdout)
 
     remote = None if args.dry_run else Remote.from_env()
-    state = (remote.read_json(feed.STATE_FILE) if remote else None) or {"version": 1}
+    if remote:
+        who = remote.run(f"hostname; ls -A {remote.path} | head -20 | tr '\\n' ' '").stdout.decode().split("\n", 1)
+        log.info("Server %s; feed folder: %s", who[0], who[1].strip() if len(who) > 1 else "")
+    state =(remote.read_json(feed.STATE_FILE) if remote else None) or {"version": 1}
     manifest = remote.read_json(feed.MANIFEST_FILE) if remote else None
     src = state.get("source", {})
     run_at = feed.now()
