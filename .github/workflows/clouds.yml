@@ -1,0 +1,64 @@
+name: clouds
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: clouds
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write          # keep-alive step only
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Install SSH key
+        env:
+          SG_KEY: ${{ secrets.SG_KEY }}
+          SG_KNOWN_HOSTS: ${{ vars.SG_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SG_KEY" > "$RUNNER_TEMP/ssh/key"
+          chmod 600 "$RUNNER_TEMP/ssh/key"
+          printf '%s\n' "$SG_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          test -s "$RUNNER_TEMP/ssh/key" && test -s "$RUNNER_TEMP/ssh/known_hosts"
+
+      - name: Fetch, check, clean, publish
+        env:
+          SG_HOST: ${{ secrets.SG_HOST }}
+          SG_PORT: ${{ secrets.SG_PORT }}
+          SG_USER: ${{ secrets.SG_USER }}
+          SG_PATH: ${{ secrets.SG_PATH }}
+        run: |
+          export SG_KEY_FILE="$RUNNER_TEMP/ssh/key" SG_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ssh/known_hosts"
+          python -m pipeline.clouds.run
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh"
+
+      # Public repos lose scheduled workflows after 60 days without activity.
+      # Re-enabling once a day resets that timer.
+      - name: Keep schedule alive
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%H)" = "00" ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/clouds.yml/enable"
+          fi

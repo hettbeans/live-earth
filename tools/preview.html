@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marble clouds preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 13px/1.45 system-ui, sans-serif; overflow: hidden; }
+  #globe { position: fixed; inset: 0; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 300px; padding: 12px 14px; background: rgba(12,14,18,.82);
+           border: 1px solid #2a2f38; border-radius: 8px; backdrop-filter: blur(6px); }
+  #panel h1 { font-size: 14px; margin: 0 0 8px; color: #fff; font-weight: 600; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0 0 10px; }
+  dt { color: #8a93a3; } dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-word; }
+  .ok { color: #7fd68a; } .stale { color: #f0b44c; } .err { color: #ff6b6b; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  button, label.btn { background: #1d222b; color: #ddd; border: 1px solid #343b47; border-radius: 5px; padding: 4px 9px;
+           font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #2f5e9e; border-color: #4a7cc2; color: #fff; }
+  input[type=text] { width: 100%; box-sizing: border-box; background: #10131a; color: #ddd; border: 1px solid #343b47;
+           border-radius: 5px; padding: 4px 6px; font: inherit; }
+  input[type=file] { display: none; }
+  #log { color: #8a93a3; font-size: 12px; margin-top: 6px; min-height: 1em; }
+  kbd { background: #222833; border: 1px solid #3a4250; border-radius: 3px; padding: 0 4px; font-size: 11px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="globe"></div>
+<div id="panel">
+  <h1>Marble clouds preview</h1>
+  <dl>
+    <dt>Source</dt><dd id="src">–</dd>
+    <dt>observed_at</dt><dd id="obs">–</dd>
+    <dt>Age</dt><dd id="age">–</dd>
+    <dt>status</dt><dd id="status">–</dd>
+    <dt>note</dt><dd id="note">–</dd>
+    <dt>Cloud fraction</dt><dd id="frac">–</dd>
+    <dt>Showing</dt><dd id="showing">–</dd>
+  </dl>
+  <input id="feed" type="text" spellcheck="false" aria-label="Feed URL">
+  <div class="row">
+    <button id="reload">Load feed</button>
+    <label class="btn" for="dir">Local folder…</label>
+    <input id="dir" type="file" webkitdirectory multiple>
+  </div>
+  <div class="row" role="group" aria-label="Cloud layer">
+    <button id="vFeed" aria-pressed="true">Cleaned (feed)</button>
+    <button id="vRaw" aria-pressed="false">Raw source</button>
+    <button id="vNone" aria-pressed="false">No clouds</button>
+  </div>
+  <div class="row" role="group" aria-label="View">
+    <button data-view="n">North pole</button>
+    <button data-view="s">South pole</button>
+    <button data-view="e">Equator</button>
+  </div>
+  <div class="row">
+    <button id="mono" aria-pressed="false">Clouds only</button>
+    <button id="spin" aria-pressed="true">Spin</button>
+  </div>
+  <div id="log"></div>
+  <div style="color:#6b7383;font-size:11px;margin-top:6px"><kbd>B</kbd> toggles cleaned/raw · drag to rotate · scroll to zoom</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// Served from the feed itself (same origin) when hosted; WebP files there have no CORS headers.
+const DEFAULT_FEED = location.hostname === 'earth.activated.media' ? new URL('./', location.href).href : 'https://earth.activated.media/feed/';
+const RAW_URL = 'https://clouds.matteason.co.uk/images/8192x4096/clouds-alpha.png';
+const EARTH_URL = 'https://cdn.jsdelivr.net/npm/three-globe@2.31.0/example/img/earth-blue-marble.jpg';
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+$('feed').value = params.get('feed') || DEFAULT_FEED;
+
+// ---- scene -------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+$('globe').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(0, 0.6, 4.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.minDistance = 1.15; controls.maxDistance = 10;
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const loader = new THREE.TextureLoader().setCrossOrigin('anonymous');
+const earthMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 192, 96), earthMat);
+scene.add(earth);
+let earthTex = null;
+loader.load(EARTH_URL, t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; earthTex = t; earthMat.map = t; earthMat.needsUpdate = true; });
+
+// Cloud layer: opacity comes from the red channel (feed WebP) or alpha (raw PNG).
+const cloudMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  uniforms: { map: { value: null }, useAlpha: { value: 0 }, on: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `uniform sampler2D map; uniform float useAlpha; uniform float on; varying vec2 vUv;
+    void main(){ vec4 t = texture2D(map, vUv); float a = mix(t.r, t.a, useAlpha) * on; gl_FragColor = vec4(vec3(1.0), a); }`,
+});
+const clouds = new THREE.Mesh(new THREE.SphereGeometry(1.006, 192, 96), cloudMat);
+scene.add(clouds);
+
+let feedTex = null, rawTex = null, mode = 'feed';
+function setMode(m) {
+  mode = m;
+  for (const [id, v] of [['vFeed', 'feed'], ['vRaw', 'raw'], ['vNone', 'none']]) $(id).setAttribute('aria-pressed', m === v);
+  const tex = m === 'feed' ? feedTex : m === 'raw' ? rawTex : null;
+  cloudMat.uniforms.map.value = tex;
+  cloudMat.uniforms.useAlpha.value = m === 'raw' ? 1 : 0;
+  cloudMat.uniforms.on.value = tex ? 1 : 0;
+  $('showing').textContent = m === 'feed' ? (feedTex ? 'cleaned feed image' : 'feed not loaded')
+    : m === 'raw' ? (rawTex ? 'raw upstream (live now)' : 'loading raw…') : 'Blue Marble only';
+  if (m === 'raw' && !rawTex) loadRaw();
+}
+$('vFeed').onclick = () => setMode('feed');
+$('vRaw').onclick = () => setMode('raw');
+$('vNone').onclick = () => setMode('none');
+addEventListener('keydown', e => { if (e.key === 'b' || e.key === 'B') setMode(mode === 'feed' ? 'raw' : 'feed'); });
+$('mono').onclick = e => { const on = e.target.getAttribute('aria-pressed') !== 'true'; e.target.setAttribute('aria-pressed', on);
+  earthMat.map = on ? null : earthTex; earthMat.color.set(on ? 0x1a2633 : 0xffffff); earthMat.needsUpdate = true; };
+let spinning = true;
+$('spin').onclick = e => { spinning = !spinning; e.target.setAttribute('aria-pressed', spinning); };
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
+  spinning = false; $('spin').setAttribute('aria-pressed', false);
+  const d = camera.position.length();
+  const v = b.dataset.view === 'n' ? [0, d, 0.001] : b.dataset.view === 's' ? [0, -d, 0.001] : [0, 0, d];
+  camera.position.set(...v); controls.update();
+});
+
+function texFrom(src, cb) {
+  loader.load(src, t => { t.anisotropy = 8; t.colorSpace = THREE.NoColorSpace; cb(t); }, undefined,
+    () => log(`Could not load ${src}`, true));
+}
+function log(msg, bad) { $('log').innerHTML = bad ? `<span class="err">${msg}</span>` : msg; }
+
+// Cloud fraction, 60S-60N, from a 2048x1024 image (red channel or alpha).
+function fraction(img, useAlpha) {
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 1024;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, 2048, 1024);
+  const r0 = Math.round(1024 / 6), r1 = 1024 - r0;
+  const d = g.getImageData(0, r0, 2048, r1 - r0).data;
+  let s = 0; for (let i = useAlpha ? 3 : 0; i < d.length; i += 4) s += d[i];
+  return s / (d.length / 4) / 255;
+}
+
+function showManifest(m, label) {
+  const c = m.clouds || {};
+  $('src').textContent = label;
+  $('obs').textContent = c.observed_at || '–';
+  const h = c.observed_at ? (Date.now() - Date.parse(c.observed_at)) / 3.6e6 : NaN;
+  $('age').textContent = isFinite(h) ? `${h.toFixed(1)} h` : '–';
+  $('status').innerHTML = `<span class="${c.status === 'ok' ? 'ok' : 'stale'}">${c.status || '–'}</span>`;
+  $('note').textContent = c.note || '–';
+}
+
+async function loadFeed() {
+  const base = $('feed').value.replace(/\/?$/, '/');
+  log('Loading manifest…');
+  try {
+    const r = await fetch(base + 'manifest.json', { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const m = await r.json();
+    showManifest(m, base);
+    const f = m.clouds.files;
+    texFrom(base + f['2048'], t => {
+      $('frac').textContent = fraction(t.image, false).toFixed(3);
+      feedTex = t; setMode(mode === 'none' ? 'none' : 'feed');
+      texFrom(base + f['8192'], big => { feedTex = big; if (mode === 'feed') setMode('feed'); log('Loaded 8192 texture.'); });
+    });
+  } catch (e) { log(`Manifest failed: ${e.message}`, true); }
+}
+
+// Local folder: pick the feed output folder (manifest.json + clouds/).
+$('dir').onchange = async e => {
+  const files = [...e.target.files];
+  const byPath = p => files.find(f => f.webkitRelativePath.endsWith('/' + p) || f.name === p);
+  const mf = byPath('manifest.json');
+  if (!mf) return log('No manifest.json in that folder.', true);
+  const m = JSON.parse(await mf.text());
+  showManifest(m, `local: ${mf.webkitRelativePath.split('/')[0]}`);
+  const pick = byPath(m.clouds.files['8192']) || byPath(m.clouds.files['4096']) || byPath(m.clouds.files['2048']);
+  if (!pick) return log('Cloud files from the manifest are missing.', true);
+  texFrom(URL.createObjectURL(pick), t => {
+    $('frac').textContent = fraction(t.image, false).toFixed(3);
+    feedTex = t; setMode('feed'); log(`Loaded ${pick.name}.`);
+  });
+};
+
+function loadRaw() {
+  log('Loading raw upstream PNG (23 MB)…');
+  texFrom(RAW_URL, t => { rawTex = t; if (mode === 'raw') setMode('raw'); log('Raw source loaded. Fraction: ' + fraction(t.image, true).toFixed(3)); });
+}
+
+$('reload').onclick = loadFeed;
+setMode('feed');
+loadFeed();
+
+renderer.setAnimationLoop(() => {
+  if (spinning) { earth.rotation.y += 0.0012; }
+  clouds.rotation.y = earth.rotation.y;
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

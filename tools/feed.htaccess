@@ -1,0 +1,29 @@
+# earth.activated.media/feed/ - Marble feed (static files only, no scripts).
+# Source of truth: live-earth repo, tools/feed.htaccess. Upload after edits.
+#
+# SiteGround's nginx serves files with "static" extensions (.json, .webp, ...)
+# itself and ignores this file for them (.json got a 180-day cache, no CORS).
+# So the manifest and state live on disk as *.live and are rewritten from the
+# contract URLs; Apache then serves them with the headers below.
+# WebP files stay on nginx: 1-year cache is right for immutable files.
+Options -Indexes
+
+RewriteEngine On
+RewriteRule ^(manifest|state)\.json$ $1.live [L]
+
+<FilesMatch "\.live$">
+  ForceType application/json
+  <IfModule mod_headers.c>
+    Header set Cache-Control "public, max-age=300, must-revalidate"
+  </IfModule>
+</FilesMatch>
+
+<IfModule mod_headers.c>
+  Header always set Access-Control-Allow-Origin "*"
+  Header always set Access-Control-Expose-Headers "ETag, Last-Modified"
+</IfModule>
+
+# Half-written temp files are never served
+<FilesMatch "\.tmp$">
+  Require all denied
+</FilesMatch>
