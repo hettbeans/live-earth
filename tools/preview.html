@@ -21,6 +21,9 @@
            border-radius: 5px; padding: 4px 6px; font: inherit; }
   input[type=file] { display: none; }
   #log { color: #8a93a3; font-size: 12px; margin-top: 6px; min-height: 1em; }
+  #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(255,255,255,.35); pointer-events: none; }
+  #divider::before, #divider::after { position: absolute; top: 12px; font-size: 11px; color: #cfd6e2; white-space: nowrap; }
+  #divider::before { content: "primary"; right: 8px; } #divider::after { content: "composite"; left: 8px; }
   kbd { background: #222833; border: 1px solid #3a4250; border-radius: 3px; padding: 0 4px; font-size: 11px; }
 </style>
 <script type="importmap">
@@ -32,16 +35,18 @@
 </head>
 <body>
 <div id="globe"></div>
+<div id="divider" hidden></div>
 <div id="panel">
   <h1>Marble clouds preview</h1>
   <dl>
-    <dt>Source</dt><dd id="src">–</dd>
+    <dt>Showing</dt><dd id="showing">–</dd>
+    <dt>Live source</dt><dd id="src">–</dd>
     <dt>observed_at</dt><dd id="obs">–</dd>
     <dt>Age</dt><dd id="age">–</dd>
     <dt>status</dt><dd id="status">–</dd>
     <dt>note</dt><dd id="note">–</dd>
     <dt>Cloud fraction</dt><dd id="frac">–</dd>
-    <dt>Showing</dt><dd id="showing">–</dd>
+    <dt>Satellites</dt><dd id="sats">–</dd>
   </dl>
   <input id="feed" type="text" spellcheck="false" aria-label="Feed URL">
   <div class="row">
@@ -50,9 +55,12 @@
     <input id="dir" type="file" webkitdirectory multiple>
   </div>
   <div class="row" role="group" aria-label="Cloud layer">
-    <button id="vFeed" aria-pressed="true">Cleaned (feed)</button>
-    <button id="vRaw" aria-pressed="false">Raw source</button>
-    <button id="vNone" aria-pressed="false">No clouds</button>
+    <button data-mode="live">Live</button>
+    <button data-mode="primary">Primary</button>
+    <button data-mode="composite">Composite</button>
+    <button data-mode="split">Split</button>
+    <button data-mode="raw">Raw upstream</button>
+    <button data-mode="none">No clouds</button>
   </div>
   <div class="row" role="group" aria-label="View">
     <button data-view="n">North pole</button>
@@ -64,7 +72,7 @@
     <button id="spin" aria-pressed="true">Spin</button>
   </div>
   <div id="log"></div>
-  <div style="color:#6b7383;font-size:11px;margin-top:6px"><kbd>B</kbd> toggles cleaned/raw · drag to rotate · scroll to zoom</div>
+  <div style="color:#6b7383;font-size:11px;margin-top:6px"><kbd>B</kbd> toggles primary/composite · split: primary left, composite right · drag to rotate · scroll to zoom</div>
 </div>
 
 <script type="module">
@@ -102,33 +110,86 @@ scene.add(earth);
 let earthTex = null;
 loader.load(EARTH_URL, t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; earthTex = t; earthMat.map = t; earthMat.needsUpdate = true; });
 
-// Cloud layer: opacity comes from the red channel (feed WebP) or alpha (raw PNG).
+// Cloud layer: opacity from the red channel (feed WebP) or alpha (raw PNG).
+// Split view: map2 is used right of splitX (device pixels); splitX < 0 = off.
 const cloudMat = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false,
-  uniforms: { map: { value: null }, useAlpha: { value: 0 }, on: { value: 0 } },
+  uniforms: { map: { value: null }, map2: { value: null }, splitX: { value: -1 }, useAlpha: { value: 0 }, on: { value: 0 } },
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: `uniform sampler2D map; uniform float useAlpha; uniform float on; varying vec2 vUv;
-    void main(){ vec4 t = texture2D(map, vUv); float a = mix(t.r, t.a, useAlpha) * on; gl_FragColor = vec4(vec3(1.0), a); }`,
+  fragmentShader: `uniform sampler2D map; uniform sampler2D map2; uniform float splitX; uniform float useAlpha; uniform float on; varying vec2 vUv;
+    void main(){
+      vec4 t = (splitX >= 0.0 && gl_FragCoord.x > splitX) ? texture2D(map2, vUv) : texture2D(map, vUv);
+      float a = mix(t.r, t.a, useAlpha) * on; gl_FragColor = vec4(vec3(1.0), a); }`,
 });
 const clouds = new THREE.Mesh(new THREE.SphereGeometry(1.006, 192, 96), cloudMat);
 scene.add(clouds);
 
-let feedTex = null, rawTex = null, mode = 'feed';
-function setMode(m) {
-  mode = m;
-  for (const [id, v] of [['vFeed', 'feed'], ['vRaw', 'raw'], ['vNone', 'none']]) $(id).setAttribute('aria-pressed', m === v);
-  const tex = m === 'feed' ? feedTex : m === 'raw' ? rawTex : null;
-  cloudMat.uniforms.map.value = tex;
-  cloudMat.uniforms.useAlpha.value = m === 'raw' ? 1 : 0;
-  cloudMat.uniforms.on.value = tex ? 1 : 0;
-  $('showing').textContent = m === 'feed' ? (feedTex ? 'cleaned feed image' : 'feed not loaded')
-    : m === 'raw' ? (rawTex ? 'raw upstream (live now)' : 'loading raw…') : 'Blue Marble only';
-  if (m === 'raw' && !rawTex) loadRaw();
+// Sources: live (manifest), primary and composite (state.json). Textures load on demand.
+const SRC = { live: {}, primary: {}, composite: {} };
+let urlOf = p => null, manifest = null, state = null, rawTex = null, mode = 'live';
+
+function ensure(k, cb) {
+  const s = SRC[k];
+  if (s.tex) return cb(s.tex);
+  if (!s.files) return cb(null);
+  (s.waiting ||= []).push(cb);
+  if (s.loading) return;
+  s.loading = true;
+  texFrom(urlOf(s.files['2048']), t => {
+    s.frac = fraction(t.image, false); s.tex = t;
+    s.waiting.splice(0).forEach(f => f(t));
+    texFrom(urlOf(s.files['8192']), big => { s.tex = big; refresh(); log(`Loaded ${k} 8192 texture.`); });
+  });
 }
-$('vFeed').onclick = () => setMode('feed');
-$('vRaw').onclick = () => setMode('raw');
-$('vNone').onclick = () => setMode('none');
-addEventListener('keydown', e => { if (e.key === 'b' || e.key === 'B') setMode(mode === 'feed' ? 'raw' : 'feed'); });
+
+const LABEL = { live: 'live (manifest)', primary: 'primary (live-cloud-maps)', composite: 'composite (own IR mosaic)' };
+function info(k) {
+  const r = SRC[k].rec || {};
+  const h = r.observed_at ? (Date.now() - Date.parse(r.observed_at)) / 3.6e6 : NaN;
+  return { obs: r.observed_at || '–', age: isFinite(h) ? `${h.toFixed(1)} h` : '–', frac: SRC[k].frac };
+}
+
+function refresh() {
+  const m = mode, split = m === 'split';
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
+  $('divider').hidden = !split;
+  cloudMat.uniforms.splitX.value = split ? renderer.domElement.width / 2 : -1;
+  cloudMat.uniforms.useAlpha.value = m === 'raw' ? 1 : 0;
+  const keys = split ? ['primary', 'composite'] : SRC[m] ? [m] : [];
+  const fmt = f => f == null ? '…' : f.toFixed(3);
+  if (keys.length) {
+    const i = keys.map(info);
+    $('showing').textContent = split ? 'split: primary | composite' : LABEL[m];
+    $('obs').textContent = i.map(x => x.obs).join(' | ');
+    $('age').textContent = i.map(x => x.age).join(' | ');
+    $('frac').textContent = keys.map(k => fmt(SRC[k].frac)).join(' | ');
+  } else {
+    $('showing').textContent = m === 'raw' ? (rawTex ? 'raw upstream (live now)' : 'loading raw…') : 'Blue Marble only';
+    for (const id of ['obs', 'age', 'frac']) $(id).textContent = '–';
+  }
+  const sats = (keys.includes('composite') || (m === 'live' && SRC.live.rec?.source === 'composite')) && state?.composite?.sats;
+  $('sats').innerHTML = sats ? Object.entries(sats).map(([n, s]) =>
+    `${n} ${s.time ? s.time.slice(11, 16) : '–'}${s.status === 'ok' ? '' : ` <span class="stale">(${s.status})</span>`}`).join('<br>') : '–';
+
+  if (m === 'raw') {
+    cloudMat.uniforms.map.value = rawTex; cloudMat.uniforms.on.value = rawTex ? 1 : 0;
+    if (!rawTex) loadRaw();
+  } else if (!keys.length) {
+    cloudMat.uniforms.on.value = 0;
+  } else {
+    ensure(keys[0], t => ensure(keys[keys.length - 1], t2 => {
+      if (mode !== m) return;
+      cloudMat.uniforms.map.value = t; cloudMat.uniforms.map2.value = t2;
+      cloudMat.uniforms.on.value = t && t2 ? 1 : 0;
+      if (!t || !t2) log(`No ${!t ? keys[0] : keys[keys.length - 1]} image in this feed yet.`, true);
+      $('frac').textContent = keys.map(k => fmt(SRC[k].frac)).join(' | ');
+    }));
+  }
+}
+function setMode(m) { mode = m; refresh(); }
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+addEventListener('keydown', e => { if (e.key === 'b' || e.key === 'B') setMode(mode === 'primary' ? 'composite' : 'primary'); });
+addEventListener('resize', () => { if (mode === 'split') cloudMat.uniforms.splitX.value = renderer.domElement.width / 2; });
 $('mono').onclick = e => { const on = e.target.getAttribute('aria-pressed') !== 'true'; e.target.setAttribute('aria-pressed', on);
   earthMat.map = on ? null : earthTex; earthMat.color.set(on ? 0x1a2633 : 0xffffff); earthMat.needsUpdate = true; };
 let spinning = true;
@@ -141,8 +202,9 @@ document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
 });
 
 function texFrom(src, cb) {
+  if (!src) return cb(null);
   loader.load(src, t => { t.anisotropy = 8; t.colorSpace = THREE.NoColorSpace; cb(t); }, undefined,
-    () => log(`Could not load ${src}`, true));
+    () => { log(`Could not load ${src}`, true); cb(null); });
 }
 function log(msg, bad) { $('log').innerHTML = bad ? `<span class="err">${msg}</span>` : msg; }
 
@@ -156,56 +218,46 @@ function fraction(img, useAlpha) {
   return s / (d.length / 4) / 255;
 }
 
-function showManifest(m, label) {
-  const c = m.clouds || {};
-  $('src').textContent = label;
-  $('obs').textContent = c.observed_at || '–';
-  const h = c.observed_at ? (Date.now() - Date.parse(c.observed_at)) / 3.6e6 : NaN;
-  $('age').textContent = isFinite(h) ? `${h.toFixed(1)} h` : '–';
+function setup(m, st, resolve, label) {
+  manifest = m; state = st || {}; urlOf = resolve;
+  const c = m?.clouds || {};
+  SRC.live = { rec: c, files: c.files };
+  SRC.primary = { rec: state.primary, files: state.primary?.files };
+  SRC.composite = { rec: state.composite, files: state.composite?.files };
+  $('src').textContent = `${c.source || 'matteason'} · ${label}`;
   $('status').innerHTML = `<span class="${c.status === 'ok' ? 'ok' : 'stale'}">${c.status || '–'}</span>`;
   $('note').textContent = c.note || '–';
+  refresh();
 }
 
 async function loadFeed() {
   const base = $('feed').value.replace(/\/?$/, '/');
-  log('Loading manifest…');
+  log('Loading manifest and state…');
   try {
-    const r = await fetch(base + 'manifest.json', { cache: 'no-store' });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const m = await r.json();
-    showManifest(m, base);
-    const f = m.clouds.files;
-    texFrom(base + f['2048'], t => {
-      $('frac').textContent = fraction(t.image, false).toFixed(3);
-      feedTex = t; setMode(mode === 'none' ? 'none' : 'feed');
-      texFrom(base + f['8192'], big => { feedTex = big; if (mode === 'feed') setMode('feed'); log('Loaded 8192 texture.'); });
-    });
+    const get = async n => { const r = await fetch(base + n, { cache: 'no-store' }); if (!r.ok) throw new Error(`${n}: HTTP ${r.status}`); return r.json(); };
+    const [m, st] = await Promise.all([get('manifest.json'), get('state.json').catch(() => null)]);
+    setup(m, st, p => p && base + p, base);
+    log('Loaded.');
   } catch (e) { log(`Manifest failed: ${e.message}`, true); }
 }
 
-// Local folder: pick the feed output folder (manifest.json + clouds/).
+// Local folder: pick a dry-run output folder (manifest.json, state.json, clouds/, compare/).
 $('dir').onchange = async e => {
   const files = [...e.target.files];
-  const byPath = p => files.find(f => f.webkitRelativePath.endsWith('/' + p) || f.name === p);
-  const mf = byPath('manifest.json');
-  if (!mf) return log('No manifest.json in that folder.', true);
-  const m = JSON.parse(await mf.text());
-  showManifest(m, `local: ${mf.webkitRelativePath.split('/')[0]}`);
-  const pick = byPath(m.clouds.files['8192']) || byPath(m.clouds.files['4096']) || byPath(m.clouds.files['2048']);
-  if (!pick) return log('Cloud files from the manifest are missing.', true);
-  texFrom(URL.createObjectURL(pick), t => {
-    $('frac').textContent = fraction(t.image, false).toFixed(3);
-    feedTex = t; setMode('feed'); log(`Loaded ${pick.name}.`);
-  });
+  const byPath = p => p && files.find(f => f.webkitRelativePath.endsWith('/' + p) || f.name === p);
+  const mf = byPath('manifest.json'), sf = byPath('state.json');
+  if (!mf && !sf) return log('No manifest.json or state.json in that folder.', true);
+  const m = mf ? JSON.parse(await mf.text()) : null, st = sf ? JSON.parse(await sf.text()) : null;
+  setup(m, st, p => { const f = byPath(p); return f ? URL.createObjectURL(f) : null; }, `local: ${(mf || sf).webkitRelativePath.split('/')[0]}`);
 };
 
 function loadRaw() {
   log('Loading raw upstream PNG (23 MB)…');
-  texFrom(RAW_URL, t => { rawTex = t; if (mode === 'raw') setMode('raw'); log('Raw source loaded. Fraction: ' + fraction(t.image, true).toFixed(3)); });
+  texFrom(RAW_URL, t => { rawTex = t; if (mode === 'raw') refresh(); log('Raw source loaded. Fraction: ' + fraction(t.image, true).toFixed(3)); });
 }
 
 $('reload').onclick = loadFeed;
-setMode('feed');
+refresh();
 loadFeed();
 
 renderer.setAnimationLoop(() => {

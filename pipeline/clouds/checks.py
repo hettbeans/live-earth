@@ -247,8 +247,10 @@ def _merge(regs: list[Region]) -> list[Region]:
 
 
 def check(op: np.ndarray, *, age_h: float | None, prev_fraction: float | None,
-          expect_full_size: bool = True) -> Result:
-    """Run every check. `op` is the uint8 opacity map (8192x4096 in production)."""
+          expect_full_size: bool = True, zero_holes: bool = True) -> Result:
+    """Run every check. `op` is the uint8 opacity map (8192x4096 in production).
+    zero_holes=False skips the zero-edge hole test: the composite has true-zero
+    clear sky, and its missing data is caught as coverage gaps when it is built."""
     reasons = []
     if expect_full_size and op.shape != (4096, 8192):
         reasons.append(f"size {op.shape[1]}x{op.shape[0]}, expected 8192x4096")
@@ -262,7 +264,7 @@ def check(op: np.ndarray, *, age_h: float | None, prev_fraction: float | None,
         reasons.append(f"cloud fraction {frac:.3f} outside {lo}-{hi}")
     if prev_fraction is not None and abs(frac - prev_fraction) > FRACTION_MAX_JUMP:
         reasons.append(f"cloud fraction jumped {prev_fraction:.3f} -> {frac:.3f}")
-    res.regions = streak_regions(a) + hole_regions(a)
+    res.regions = streak_regions(a) + (hole_regions(a) if zero_holes else [])
     streak_area = sum(r.area_deg2 for r in res.regions if r.kind == "streak")
     if streak_area >= REJECT_STREAK_DEG2:
         big = sorted((r for r in res.regions if r.kind == "streak"), key=lambda r: -r.area_deg2)

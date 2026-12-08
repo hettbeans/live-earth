@@ -94,8 +94,23 @@ class Remote:
     def write_atomic(self, rel: str, data: bytes) -> None:
         """Write via a temp name, then rename, so readers never see half a file."""
         tmp = rel + ".tmp"
-        self.run(f"cat > {shlex.quote(self._abs(tmp))} && chmod 644 {shlex.quote(self._abs(tmp))} && "
+        parent = posixpath.dirname(self._abs(rel))
+        self.run(f"mkdir -p {shlex.quote(parent)} && "
+                 f"cat > {shlex.quote(self._abs(tmp))} && chmod 644 {shlex.quote(self._abs(tmp))} && "
                  f"mv -f {shlex.quote(self._abs(tmp))} {shlex.quote(self._abs(rel))}", data=data)
+
+    # Background store interface (pipeline.composite.background): read/write by relative path
+    write = write_atomic
+
+    def copy(self, pairs: list[tuple[str, str]]) -> None:
+        """Server-side copies (src, dst), each via a temp name and rename."""
+        cmds = []
+        for src, dst in pairs:
+            s, d = shlex.quote(self._abs(src)), self._abs(dst)
+            cmds.append(f"mkdir -p {shlex.quote(posixpath.dirname(d))} && cp -p {s} {shlex.quote(d + '.tmp')} && "
+                        f"mv -f {shlex.quote(d + '.tmp')} {shlex.quote(d)}")
+        if cmds:
+            self.run(" && ".join(cmds))
 
     def sha256(self, rels: list[str]) -> dict[str, str]:
         out = self.run("sha256sum -- " + " ".join(shlex.quote(self._abs(r)) for r in rels)).stdout.decode()

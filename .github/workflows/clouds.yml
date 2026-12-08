@@ -4,6 +4,16 @@ on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
+    inputs:
+      force_source:
+        description: "auto = normal choice; composite = treat the primary as stale for this run (switch test)"
+        type: choice
+        options: [auto, composite]
+        default: auto
+      bootstrap_days:
+        description: "Instead of the hourly run, fill the composite's clear-sky background from this many past days (0 = no)"
+        type: number
+        default: 0
 
 concurrency:
   group: clouds
@@ -16,7 +26,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.bootstrap_days > 0 && 120 || 20 }}
     steps:
       - uses: actions/checkout@v5
 
@@ -38,15 +48,17 @@ jobs:
           printf '%s\n' "$SG_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
           test -s "$RUNNER_TEMP/ssh/key" && test -s "$RUNNER_TEMP/ssh/known_hosts"
 
-      - name: Fetch, check, clean, publish
+      - name: Primary + composite, choose, publish
         env:
           SG_HOST: ${{ secrets.SG_HOST }}
           SG_PORT: ${{ secrets.SG_PORT }}
           SG_USER: ${{ secrets.SG_USER }}
           SG_PATH: ${{ secrets.SG_PATH }}
+          FORCE_SOURCE: ${{ inputs.force_source || 'auto' }}
+          BOOTSTRAP_DAYS: ${{ inputs.bootstrap_days || 0 }}
         run: |
           export SG_KEY_FILE="$RUNNER_TEMP/ssh/key" SG_KNOWN_HOSTS_FILE="$RUNNER_TEMP/ssh/known_hosts"
-          python -m pipeline.clouds.run
+          python -W ignore::RuntimeWarning -m pipeline.clouds.run --force "$FORCE_SOURCE" --bootstrap-bg "$BOOTSTRAP_DAYS"
 
       - name: Remove SSH key
         if: always()
