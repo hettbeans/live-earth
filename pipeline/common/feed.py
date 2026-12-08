@@ -32,13 +32,10 @@ def dumps(obj: dict) -> bytes:
 
 
 def new_manifest(old: dict | None, clouds: dict) -> dict:
-    """Manifest with a new clouds section; other sections (lightning) are kept."""
-    m = {"version": MANIFEST_VERSION, "generated_at": iso(now())}
-    if old:
-        for k, v in old.items():
-            if k not in ("version", "generated_at", "clouds"):
-                m[k] = v
-    m["clouds"] = clouds
+    """Manifest with a new clouds section; the lightning section, if any, is kept."""
+    m = {"version": MANIFEST_VERSION, "generated_at": iso(now()), "clouds": clouds}
+    if old and isinstance(old.get("lightning"), dict):
+        m["lightning"] = old["lightning"]
     return m
 
 

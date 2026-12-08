@@ -25,8 +25,8 @@ class RemoteError(RuntimeError):
 
 class Remote:
     def __init__(self, host: str, port: str, user: str, path: str, key_file: str, known_hosts: str):
-        if not path.rstrip("/").endswith("/public_html/feed"):
-            raise RemoteError(f"refusing SG_PATH outside a public_html/feed folder: {path}")
+        if not path.startswith("/home/") or not path.rstrip("/").endswith("/public_html/feed"):
+            raise RemoteError(f"SG_PATH must be an absolute /home/.../public_html/feed path, got: {path}")
         self.host, self.port, self.user = host, str(port), user
         self.path = path.rstrip("/")
         self.key_file, self.known_hosts = key_file, known_hosts
