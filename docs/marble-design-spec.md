@@ -9,15 +9,15 @@ A personal Android live wallpaper recreating Pixel's "Marvelous Marble" (Living 
 - **Feed host:** `earth.activated.media` (the agency SiteGround account that hosts activated.media). Static files only. No processing on SiteGround. activated.media's auto-renew must stay on: the domain lapsed once before, and the feed would go dark with it.
 - **Processing:** GitHub Actions in the public repo. Unlimited free minutes; credentials kept in repo secrets.
 - **Workflow:** design in the claude.ai chat; build through handoffs to Claude Code.
-- **Build order:** 1) cloud pipeline, 2) lightning pipeline, 3) Android wallpaper.
+- **Build order:** 1) cloud pipeline (done 2026-12-08), 2) backup cloud mosaic, 3) lightning pipeline, 4) Android wallpaper.
 
 ## Data sources
 | Layer | Source | Refresh | Notes |
 |---|---|---|---|
 | Day surface | NASA Blue Marble Next Generation (12 monthly images) | bundled | Public domain. Seasonal snow and vegetation. |
 | Night lights | NASA Black Marble | bundled | Public domain. |
-| Clouds (phase 1) | Matt Eason live-cloud-maps (`clouds.matteason.co.uk`), from EUMETSAT data | every 3 h | CC0. Must credit "Contains modified EUMETSAT data." Known issues: square holes when a satellite pass is missing; poles mirrored. |
-| Clouds (phase 2, only if needed) | Own mosaic from GOES-18/19 (AWS), Himawari, Meteosat infrared | hourly | Only if the 3 h refresh or holes become a problem. |
+| Clouds, primary | Matt Eason live-cloud-maps (`clouds.matteason.co.uk`), from EUMETSAT data | every 3 h | CC0. Must credit "Contains modified EUMETSAT data." Known issues: square holes when a satellite pass is missing; poles mirrored; **freezes** (archive test: half the 3 h slots unchanged, one image live for 111 h). |
+| Clouds, backup (Handoff 02) | Own infrared mosaic: GOES-19 + GOES-18 (AWS), Himawari-9 (AWS), Meteosat-12 + Meteosat-9 IODC (EUMETView) | hourly | Used whenever the primary is over 6 h old or fails checks. Becomes primary if it proves better after a week side by side. |
 | Lightning, Americas | NOAA GOES-18/19 GLM L2 LCFA (AWS `noaa-goes19`, `noaa-goes18`) | minutes | Free, no account. |
 | Lightning, Europe/Africa/Atlantic | EUMETSAT Meteosat-12 Lightning Imager (LFL flashes) | minutes | Free EUMETSAT Data Store account (Aaron registers). |
 | Lightning, Asia/Australia | none for now | — | Revisit with one paid global feed (e.g. Xweather) if needed; it would replace all lightning sources. |
@@ -78,6 +78,7 @@ Base URL: `https://earth.activated.media/feed/`
     "files": {"8192": "clouds/2026120806-8192.webp", "4096": "clouds/2026120806-4096.webp", "2048": "clouds/2026120806-2048.webp"},
     "sha256": {"4096": "..."},
     "status": "ok",
+    "source": "matteason",
     "note": ""
   },
   "lightning": {
@@ -89,11 +90,12 @@ Base URL: `https://earth.activated.media/feed/`
 ```
 - `clouds/*.webp` — greyscale, equirectangular, 2:1; brightness = cloud opacity.
 - `lightning/latest.json` — `[[lat, lon, seconds_before_window_end, intensity], ...]`.
-- `status` is `ok` or `stale` (stale means checks failed and the last good image was kept). `observed_at` is always the time of the image actually being served.
+- `status` is `ok` or `stale` (stale means no source passed its checks and the last good image was kept). `observed_at` is always the time of the image actually being served.
+- `source` is `matteason` or `composite`. The phone treats both the same; it's for debugging and the settings screen.
 - `/feed/` is excluded from SiteGround's proxy cache (or flushed after every publish).
 
 ## Credits (settings screen)
-NASA Blue Marble and Black Marble · "Contains modified EUMETSAT data" · NOAA GOES GLM · live-cloud-maps by Matt Eason.
+NASA Blue Marble and Black Marble · "Contains modified EUMETSAT data" · NOAA GOES imagery and GLM · JMA Himawari-9 (via NOAA) · live-cloud-maps by Matt Eason.
 
 ## Open items
 - Tune camera keyframes against the reference screenshots (night 2:09 AM, dusk Nov 12, morning Nov 9, midday, evening India).
