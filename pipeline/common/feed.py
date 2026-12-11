@@ -44,14 +44,22 @@ def live_manifest() -> tuple[dict | None, dict]:
     req = urllib.request.Request(BASE_URL + "manifest.json", headers={"User-Agent": "feed-check/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read()), {k.lower(): v for k, v in r.headers.items()}
+            hdrs = {k.lower(): v for k, v in r.headers.items()}
+            body = r.read()
+            if "sg-captcha" in hdrs:   # SiteGround anti-bot page (HTTP 202), not the feed
+                return None, hdrs
+            return json.loads(body), hdrs
     except Exception as e:  # noqa: BLE001
         return None, {"error": str(e)}
 
 
 def verify_live(remote, expected_generated_at: str, tries: int = 4) -> dict:
     """Confirm the public URL serves the manifest just written (not a cached copy).
-    Flushes SiteGround's cache between tries. Returns the final headers."""
+    Flushes SiteGround's cache between tries. Returns the final headers.
+
+    If every try gets SiteGround's anti-bot captcha (it challenges some datacenter
+    IPs, including GitHub's runners), the public copy can't be read from here: the
+    manifest is already written and checked on the server, so this only warns."""
     hdrs: dict = {}
     for i in range(tries):
         m, hdrs = live_manifest()
@@ -59,5 +67,9 @@ def verify_live(remote, expected_generated_at: str, tries: int = 4) -> dict:
             return hdrs
         remote.flush_cache(DOMAIN)
         time.sleep(5 * (i + 1))
+    if "sg-captcha" in hdrs:
+        print(f"::warning::public manifest.json not verified: SiteGround anti-bot challenged this "
+              f"runner ({hdrs.get('sg-captcha')}) on all {tries} tries")
+        return hdrs
     raise RuntimeError(f"public manifest.json is not the one just written "
                        f"(x-proxy-cache={hdrs.get('x-proxy-cache')}, headers={hdrs})")
